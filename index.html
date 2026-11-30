@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DermaScan AI</title>
+<style>
+  :root { --bg:#f6f8fb; --fg:#0f172a; --card:#fff; --line:#e2e8f0; --muted:#64748b; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0b1220; --fg:#e5e7eb; --card:#131c2e; --line:#243049; --muted:#94a3b8; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+         background:var(--bg); color:var(--fg); }
+  .wrap { max-width:1000px; margin:0 auto; padding:1.2rem 16px 3rem; }
+  .hero { background:linear-gradient(135deg,#0f766e,#2563eb); color:#fff;
+          padding:1.8rem 2rem; border-radius:20px; margin-bottom:1.2rem; }
+  .hero h1 { margin:0; font-size:2rem; }
+  .hero p { margin:.4rem 0 0; opacity:.92; }
+  .grid { display:grid; grid-template-columns:1fr 1.1fr; gap:1.2rem; }
+  @media (max-width:760px) { .grid { grid-template-columns:1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px;
+          padding:1.1rem 1.3rem; }
+  .drop { border:2px dashed var(--line); border-radius:14px; padding:1.6rem; text-align:center;
+          cursor:pointer; color:var(--muted); }
+  .drop.over { border-color:#2563eb; }
+  #preview { width:100%; border-radius:12px; margin-top:.9rem; display:none; }
+  .label { font-size:1.4rem; font-weight:700; margin:.2rem 0 .8rem; }
+  .pill { display:inline-block; padding:.2rem .8rem; border-radius:999px; font-size:.85rem;
+          font-weight:600; color:#fff; }
+  .hi { background:#16a34a; } .mid { background:#d97706; } .lo { background:#dc2626; }
+  .row { margin:.55rem 0; font-size:.92rem; }
+  .bar { height:8px; background:var(--line); border-radius:99px; overflow:hidden; margin-top:4px; }
+  .bar > i { display:block; height:100%; background:linear-gradient(90deg,#0f766e,#2563eb); }
+  .warn { background:#fef2f2; color:#991b1b; border:1px solid #fecaca; border-radius:10px;
+          padding:.7rem .9rem; margin-top:.9rem; font-size:.92rem; }
+  .note { background:#fffbeb; color:#92400e; border:1px solid #fde68a; border-radius:10px;
+          padding:.7rem .9rem; margin-top:.9rem; font-size:.92rem; }
+  .muted { color:var(--muted); }
+  .footer { text-align:center; color:var(--muted); font-size:.85rem; margin-top:2rem; }
+  a { color:#2563eb; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <h1>🩺 DermaScan AI</h1>
+    <p>Upload a skin image and the model estimates which category it most resembles.</p>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <label class="drop" id="drop">
+        <input type="file" id="file" accept="image/jpeg,image/png,image/webp" hidden>
+        <div>👆 Click or drop an image here (JPG / PNG / WebP)</div>
+      </label>
+      <img id="preview" alt="Uploaded image preview">
+      <p class="muted" style="font-size:.88rem;margin-bottom:0">
+        <a href="https://drive.google.com/drive/folders/1lAgzbmSgU8sM3KqyoidOlLDa73Zc7adj?usp=sharing"
+           target="_blank" rel="noopener">Open the dataset</a> to get sample images.
+      </p>
+    </div>
+
+    <div class="card" id="result">
+      <div class="muted" id="status">Results will appear here.</div>
+    </div>
+  </div>
+
+  <div class="footer">⚠️ Educational project only — not a medical device. Not a diagnosis; consult a qualified doctor.</div>
+</div>
+
+<script>
+const fileInput = document.getElementById('file');
+const drop = document.getElementById('drop');
+const preview = document.getElementById('preview');
+const result = document.getElementById('result');
+
+['dragenter','dragover'].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.add('over'); }));
+['dragleave','drop'].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', ev => { if (ev.dataTransfer.files[0]) handle(ev.dataTransfer.files[0]); });
+fileInput.addEventListener('change', () => { if (fileInput.files[0]) handle(fileInput.files[0]); });
+
+// Shrink big photos in the browser so the upload stays under Vercel's ~4.5 MB request limit.
+async function shrink(file, maxSide = 1024) {
+  const bmp = await createImageBitmap(file);           // respects EXIF orientation
+  const scale = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * scale);
+  c.height = Math.round(bmp.height * scale);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return new Promise(res => c.toBlob(res, 'image/jpeg', 0.92));
+}
+
+function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+
+async function handle(file) {
+  preview.src = URL.createObjectURL(file);
+  preview.style.display = 'block';
+  result.innerHTML = '<div class="muted">Analysing… (the first request can take a few seconds)</div>';
+  try {
+    const blob = await shrink(file);
+    const fd = new FormData();
+    fd.append('image', blob, 'image.jpg');
+    const r = await fetch('/api/predict', { method: 'POST', body: fd });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || 'Request failed');
+    render(data);
+  } catch (e) {
+    result.innerHTML = '<div class="warn">' + esc(e.message) + '</div>';
+  }
+}
+
+function render(d) {
+  const c = d.confidence;
+  const [cls, txt] = c >= 70 ? ['hi','High confidence'] : c >= 45 ? ['mid','Moderate confidence'] : ['lo','Low confidence'];
+  let html = '<div class="muted">Most likely category</div>' +
+             '<div class="label">' + esc(d.best) + '</div>' +
+             '<span class="pill ' + cls + '">' + txt + ' · ' + c.toFixed(1) + '%</span>';
+  if (d.best.includes('Malignant'))
+    html += '<div class="warn">⚠️ This category includes potentially malignant lesions. Please consult a dermatologist.</div>';
+  if (c < 45)
+    html += '<div class="note">The model is unsure. Try a clearer, closer, well-lit photo.</div>';
+  html += '<h3 style="margin:1.1rem 0 .3rem">All probabilities</h3>';
+  for (const p of d.probabilities)
+    html += '<div class="row"><div style="display:flex;justify-content:space-between;gap:1rem"><span>' +
+            esc(p.label) + '</span><b>' + p.percent.toFixed(2) + '%</b></div>' +
+            '<div class="bar"><i style="width:' + p.percent + '%"></i></div></div>';
+  result.innerHTML = html;
+}
+</script>
+</body>
+</html>
